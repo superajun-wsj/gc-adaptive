@@ -214,7 +214,15 @@ func (c *gcAdaptiveControllerState) boundGCPercent(gcPercent int32, sample metri
 // It uses CPU statistics to determine the GC time, user time, and other related times,
 // and then computes the GC throughput ratio. If the GC is stable, it adjusts the GOGC
 // value based on the current throughput.
-func (c *gcAdaptiveControllerState) adaptGCThroughputPolicy(sample metricsSample, gcKind gcTriggerKind) {
+func (c *gcAdaptiveControllerState) adaptGCThroughputPolicy(sample timedMetricsSample, gcKind gcTriggerKind) {
+	// Check if GC adaptive control is enabled
+	if !gcAdaptiveController.gcAdaptiveEnabled {
+		return
+	}
+	// Check if GC has reached a stable state, if not, skip adjustment.
+	if !gcStateInstance.checkGCStability(sample) {
+		return
+	}
 	// If GC is stable and user hasn't forced the update, adjust GOGC.
 	// adaptGOGCPolicy dynamically adjusts the GOGC value based on the GC throughput policy.
 	// If the throughput exceeds the upper bound, GOGC is decreased; if it is below the lower bound, GOGC is increased.
@@ -235,17 +243,18 @@ func (c *gcAdaptiveControllerState) adaptGCThroughputPolicy(sample metricsSample
 		// since there is essentially no application work being done in this
 		// phase. As a result, GC throughput is not a meaningful signal here.
 		step = maxGOGCAdjustmentStep
-		gcPercent = c.boundGCPercent(int32((1.0-step)*float64(currentGCPercent)), sample)
+		gcPercent = c.boundGCPercent(int32((1.0-step)*float64(currentGCPercent)), sample.metricsSample)
 	case gcTriggerHeap:
 		// If GC throughput exceeds the upper bound, decrease GOGC.
-		if cpuStatusStats.gcThroughputRatioEMA.Load().(float64) > c.upperBoundGoal {
-			delta = cpuStatusStats.gcThroughputRatioEMA.Load().(float64) - c.upperBoundGoal
+		gcThroughputRatioEMA := cpuStatusStats.gcThroughputRatioEMA.Load().(float64)
+		if gcThroughputRatioEMA > c.upperBoundGoal {
+			delta = gcThroughputRatioEMA - c.upperBoundGoal
 			step = calculateAdjustmentStep(delta, gcThroughputDeltaBase)
-			gcPercent = c.boundGCPercent(int32((1.0-step)*float64(currentGCPercent)), sample)
-		} else if cpuStatusStats.gcThroughputRatioEMA.Load().(float64) < c.lowerBoundGoal {
-			delta = c.lowerBoundGoal - cpuStatusStats.gcThroughputRatioEMA.Load().(float64)
+			gcPercent = c.boundGCPercent(int32((1.0-step)*float64(currentGCPercent)), sample.metricsSample)
+		} else if gcThroughputRatioEMA < c.lowerBoundGoal {
+			delta = c.lowerBoundGoal - gcThroughputRatioEMA
 			step = calculateAdjustmentStep(delta, gcThroughputDeltaBase)
-			gcPercent = c.boundGCPercent(int32((1.0+step)*float64(currentGCPercent)), sample)
+			gcPercent = c.boundGCPercent(int32((1.0+step)*float64(currentGCPercent)), sample.metricsSample)
 		} else {
 			// do nothing case.
 			isWithinTolerance = true
@@ -281,13 +290,14 @@ func (c *gcAdaptiveControllerState) gcAdaptiveSwitch() {
 	}
 
 	var gogc int32
-	// If enabling GC adaptive control, set GOGC to the initial value.
 	if target {
+		// If enabling GC adaptive control, set GOGC to the initial value.
 		gogc = c.initialGCPercent
 		if gogc < 0 {
 			gogc = defaultGCPercent
 		}
 	} else {
+		// If disabling GC adaptive control, reset GOGC to the initial value.
 		gogc = c.initialGCPercent
 	}
 
@@ -305,18 +315,10 @@ func gcAdaptiveHandle(timer *time.Ticker) {
 	var preTimedMetricsSample timedMetricsSample = newMetricsSample()
 	for range timer.C {
 		gcAdaptiveController.gcAdaptiveSwitch()
-		// Check if GC adaptive control is enabled, if not, skip this cycle.
-		if !gcAdaptiveController.gcAdaptiveEnabled {
-			continue
-		}
 		// Read metrics sample and make a preliminary check to see if there is a new GC cycle.
 		newSample0 := newMetricsSample()
 		if preTimedMetricsSample.gcCyclesTotal >= newSample0.gcCyclesTotal {
 			// No new GC cycle, skip
-			continue
-		}
-		// Check if GC has reached a stable state, if not, skip adjustment.
-		if !gcStateInstance.checkGCStability(newSample0) {
 			continue
 		}
 		// New GC cycle detected, handle it.
@@ -331,13 +333,12 @@ func gcAdaptiveHandle(timer *time.Ticker) {
 		}
 		switch gcKind := determineGCType(newSample1, preTimedMetricsSample); gcKind {
 		case gcTriggerHeap, gcTriggerTime:
-			// Handle heap-triggered GC cycle or periodic GC cycle, adjust GOGC based on GC throughput policy.
+			// Compute GC Throughput every gc cycle, but exclude gcTriggerCycle gc.
 			cpuStatusStats.computeGCThroughput(newSample1.metricsSample)
-			gcAdaptiveController.adaptGCThroughputPolicy(newSample1.metricsSample, gcKind)
+			// Handle heap-triggered GC cycle or periodic GC cycle, adjust GOGC based on GC throughput policy.
+			gcAdaptiveController.adaptGCThroughputPolicy(newSample1, gcKind)
 		case gcTriggerCycle:
 			// Forced GC cycle detected, skip adjustment for this cycle.
-			preTimedMetricsSample = newSample1
-			continue
 		}
 		preTimedMetricsSample = newSample1
 	}

@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime/debug"
 	"testing"
+	"time"
 
 	"github.com/bytedance/mockey"
 	. "github.com/smartystreets/goconvey/convey"
@@ -50,10 +51,13 @@ func TestAdaptGCThroughputPolicy_DecreaseGOGC(t *testing.T) {
 		cpuStatusStats.gcThroughputRatioEMA.Store(90.0)
 		cpuStatusStats.gcCpuFractionShortTermEMA.Store(0.0)
 
-		sample := metricsSample{
-			gogc:     100,
-			memLimit: math.MaxInt64,
-			heapLive: 100,
+		sample := timedMetricsSample{
+			metricsSample: metricsSample{
+				gogc:     100,
+				memLimit: math.MaxInt64,
+				heapLive: 100,
+			},
+			time: time.Now(),
 		}
 
 		// Stub debug.SetGCPercent; we mainly ensure the policy executes successfully.
