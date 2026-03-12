@@ -37,4 +37,4 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-replace github.com/bytedance/gc-adaptive => ../../../gc-adaptive-library
+replace github.com/bytedance/gc-adaptive => ../../../
