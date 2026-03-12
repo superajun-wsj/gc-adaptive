@@ -126,3 +126,7 @@ These three stress models can reproduce the comparison scenarios presented in th
 ## References
 
 * [golang/go#77587](https://github.com/golang/go/issues/77587)
+
+## License
+
+This project is licensed under the Apache License, Version 2.0 (Apache-2.0); see the [LICENSE](LICENSE) file for details.
