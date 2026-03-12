@@ -2,7 +2,7 @@
 set -euo pipefail
 
 #############################################################################
-ARGS="-c=50 -d=90 http://localhost:8888/ping"
+ARGS="-c=50 -d=120 http://localhost:8888/ping"
 
 echo "pressure args: $ARGS"
 

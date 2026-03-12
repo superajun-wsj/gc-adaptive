@@ -291,7 +291,7 @@ func (c *gcAdaptiveControllerState) gcAdaptiveSwitch() {
 
 	var gogc int32
 	if target {
-		// If enabling GC adaptive control, set GOGC to the initial value.
+		// If enabling GC adaptive control, set GOGC to the initial value, avoid GOGC is an invalid value.
 		gogc = c.initialGCPercent
 		if gogc < 0 {
 			gogc = defaultGCPercent
@@ -311,36 +311,43 @@ func calculateAdjustmentStep(delta float64, base float64) float64 {
 	return max(min(step, maxGOGCAdjustmentStep), minGOGCAdjustmentStep)
 }
 
+// detectGCEvent checks whether a GC event has occurred.
+func detectGCEvent(preTimedMetricsSample timedMetricsSample) (timedMetricsSample, bool) {
+	// Read metrics sample and make a preliminary check to see if there is a new GC cycle.
+	newSample0 := newMetricsSample()
+	if preTimedMetricsSample.gcCyclesTotal >= newSample0.gcCyclesTotal {
+		// No new GC cycle, skip
+		return timedMetricsSample{}, false
+	}
+	// New GC cycle detected, handle it.
+	// GC may happen during the process of reading metrics, which may cause
+	// the metrics sample are not from the same snapshot of one gc cycle.
+	// To avoid this, we read the metrics again and compare with the previous read.
+	newSample1 := newMetricsSample()
+	// If they are different, it means GC may happen during the process,
+	// we will skip this cycle and wait for the next tick to read metrics again.
+	if newSample0.metricsSample != newSample1.metricsSample {
+		return timedMetricsSample{}, false
+	}
+	return newSample1, true
+}
+
 func gcAdaptiveHandle(timer *time.Ticker) {
 	var preTimedMetricsSample timedMetricsSample = newMetricsSample()
 	for range timer.C {
 		gcAdaptiveController.gcAdaptiveSwitch()
-		// Read metrics sample and make a preliminary check to see if there is a new GC cycle.
-		newSample0 := newMetricsSample()
-		if preTimedMetricsSample.gcCyclesTotal >= newSample0.gcCyclesTotal {
-			// No new GC cycle, skip
-			continue
+		if newSample, isGCEvent := detectGCEvent(preTimedMetricsSample); isGCEvent {
+			switch gcKind := determineGCType(newSample, preTimedMetricsSample); gcKind {
+			case gcTriggerHeap, gcTriggerTime:
+				// Compute GC Throughput every gc cycle, but exclude gcTriggerCycle gc.
+				cpuStatusStats.computeGCThroughput(newSample.metricsSample)
+				// Handle heap-triggered GC cycle or periodic GC cycle, adjust GOGC based on GC throughput policy.
+				gcAdaptiveController.adaptGCThroughputPolicy(newSample, gcKind)
+			case gcTriggerCycle:
+				// Forced GC cycle detected, skip adjustment for this cycle.
+			}
+			preTimedMetricsSample = newSample
 		}
-		// New GC cycle detected, handle it.
-		// GC may happen during the process of reading metrics, which may cause
-		// the metrics sample are not from the same snapshot of one gc cycle.
-		// To avoid this, we read the metrics again and compare with the previous read.
-		newSample1 := newMetricsSample()
-		// If they are different, it means GC may happen during the process,
-		// we will skip this cycle and wait for the next tick to read metrics again.
-		if newSample0.metricsSample != newSample1.metricsSample {
-			continue
-		}
-		switch gcKind := determineGCType(newSample1, preTimedMetricsSample); gcKind {
-		case gcTriggerHeap, gcTriggerTime:
-			// Compute GC Throughput every gc cycle, but exclude gcTriggerCycle gc.
-			cpuStatusStats.computeGCThroughput(newSample1.metricsSample)
-			// Handle heap-triggered GC cycle or periodic GC cycle, adjust GOGC based on GC throughput policy.
-			gcAdaptiveController.adaptGCThroughputPolicy(newSample1, gcKind)
-		case gcTriggerCycle:
-			// Forced GC cycle detected, skip adjustment for this cycle.
-		}
-		preTimedMetricsSample = newSample1
 	}
 }
 
